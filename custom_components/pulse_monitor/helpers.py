@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from datetime import datetime, timedelta
+from fnmatch import fnmatchcase
 from typing import Any
 
 VERDICTS = ("ok", "attention", "critical", "stale", "off", "unknown")
@@ -23,12 +26,103 @@ def _pct(v: Any) -> float | None:
 
 
 CONTAINER_HEALTH = ("healthy", "unhealthy", "starting", "none")
+HOST_PREFIX = "host:"
 
 
 def container_key(r: dict) -> str:
     # Pulse resource ids change when a container is recreated; the Coolify service
     # label (else the container name) is stable and readable.
     return get(r, "docker", "labels", "coolify.serviceName") or r.get("name") or r["id"]
+
+
+def exclude_containers(containers: list[dict], patterns: str) -> list[dict]:
+    """Drop containers whose name matches one of the comma-separated globs."""
+    globs = [g.strip() for g in patterns.split(",") if g.strip()]
+    return [
+        r
+        for r in containers
+        if not any(fnmatchcase(r.get("name") or "", g) for g in globs)
+    ]
+
+
+def live_container_keys(containers: dict) -> set[str]:
+    """Every key the listed containers can have.
+
+    The resource prefix comes and goes with a service name clash, so a device
+    under either form still belongs to a live container.
+    """
+    keys = set(containers)
+    for r in containers.values():
+        key = container_key(r)
+        keys.add(key)
+        resource = get(r, "docker", "labels", "coolify.resourceName")
+        if resource:
+            keys.add(f"{resource} {key}")
+    return keys
+
+
+def count_missing(
+    missing: dict[str, int], devices: dict[str, str | None], data: dict, limit: int
+) -> tuple[dict[str, int], set[str]]:
+    """Count the polls each container device has been gone.
+
+    devices maps a container device key to its agent key. Returns the new counts
+    and the keys that reached the limit.
+    """
+    counts: dict[str, int] = {}
+    remove: set[str] = set()
+    live = live_container_keys(data["containers"])
+    for key, host in devices.items():
+        if key in live:
+            continue
+        agent = data["agents"].get(host)
+        count = missing.get(key, 0)
+        # A silent or empty host says nothing about whether the container is gone.
+        if agent and is_online(agent) and agent["id"] in data["container_hosts"]:
+            count += 1
+        if count >= limit:
+            remove.add(key)
+        else:
+            counts[key] = count
+    return counts, remove
+
+
+def containers_by_key(containers: list[dict]) -> dict:
+    groups: dict[str, dict[str | None, list[dict]]] = {}
+    for r in containers:
+        resource = get(r, "docker", "labels", "coolify.resourceName")
+        groups.setdefault(container_key(r), {}).setdefault(resource, []).append(r)
+    out = {}
+    for key, resources in groups.items():
+        for resource, same in resources.items():
+            name = f"{resource} {key}" if resource and len(resources) > 1 else key
+            # Mid-recreate, the old and the new container are both listed.
+            out[name] = next((r for r in same if container_running(r)), same[0])
+    return out
+
+
+def agents_by_key(agents: list[dict]) -> dict:
+    # Pulse resource ids change when an agent re-enrolls; the hostname does not.
+    def name(r: dict) -> str:
+        return get(r, "canonicalIdentity", "hostname") or r.get("name") or r["id"]
+
+    counts = Counter(map(name, agents))
+    # The prefix keeps a host apart from a container of the same name.
+    return {
+        r["id"] if counts[name(r)] > 1 else f"{HOST_PREFIX}{name(r)}": r for r in agents
+    }
+
+
+def agent_key(agents: dict, resource_id: str | None) -> str | None:
+    return next((k for k, a in agents.items() if a["id"] == resource_id), None)
+
+
+def legacy_agent_id(identifiers: set, domain: str) -> str | None:
+    """The Pulse resource id a device of an earlier version is identified by."""
+    return next(
+        (i for d, i in identifiers if d == domain and re.fullmatch("agent-[0-9a-f]+", i)),
+        None,
+    )
 
 
 def container_image(r: dict) -> str | None:
@@ -67,13 +161,21 @@ def started(r: dict) -> datetime | None:
         return None
 
 
+def exited_cleanly(r: dict) -> bool:
+    # Pulse omits exitCode when it is 0.
+    return get(r, "docker", "containerState") == "exited" and not get(
+        r, "docker", "exitCode"
+    )
+
+
 def containers_running(data: dict) -> int:
     return sum(container_running(c) for c in data["containers"].values())
 
 
 def containers_unhealthy(data: dict) -> int:
     return sum(
-        container_health(c) == "unhealthy" or not container_running(c)
+        container_health(c) == "unhealthy"
+        or not (container_running(c) or exited_cleanly(c))
         for c in data["containers"].values()
     )
 

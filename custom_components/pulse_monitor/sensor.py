@@ -14,7 +14,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, UnitOfDataRate, UnitOfInformation
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
@@ -158,43 +158,50 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    data = coordinator.data
-    entities: list[SensorEntity] = [
-        PulseSensor(coordinator, d, "agents", rid)
-        for rid in data["agents"]
-        for d in AGENT_SENSORS
-    ]
-    # ponytail: containers are fixed at setup; new ones need an integration reload.
-    entities += [
-        PulseSensor(coordinator, d, "containers", rid)
-        for rid in data["containers"]
-        for d in CONTAINER_SENSORS
-    ]
-    entities += [PulseSensor(coordinator, d, None, None) for d in FLEET_SENSORS]
+    @callback
+    def _add_new() -> None:
+        data = coordinator.data
+        entities: list[SensorEntity] = [
+            PulseSensor(coordinator, d, kind, rid)
+            for kind, descriptions in (
+                ("agents", AGENT_SENSORS),
+                ("containers", CONTAINER_SENSORS),
+            )
+            for rid in data[kind]
+            for d in descriptions
+            if coordinator.is_new("sensor", kind, rid, d.key)
+        ]
 
-    for rid, agent in data["agents"].items():
-        for m in h.get(agent, "agent", "sensors", "custom") or []:
-            mid = m.get("id")
-            if not mid:
-                continue
-            kind = m.get("kind", "number")
-            if kind == "timestamp":
-                desc = SensorEntityDescription(
-                    key=f"custom_{mid}",
-                    name=h.custom_name(m),
-                    device_class=SensorDeviceClass.TIMESTAMP,
-                )
-                entities.append(PulseCustomSensor(coordinator, desc, rid, mid))
-            elif kind == "number":
-                desc = SensorEntityDescription(
-                    key=f"custom_{mid}",
-                    name=h.custom_name(m),
-                    native_unit_of_measurement=m.get("unit") or None,
-                    state_class=SensorStateClass.MEASUREMENT,
-                )
-                entities.append(PulseCustomSensor(coordinator, desc, rid, mid))
+        for rid, agent in data["agents"].items():
+            for m in h.get(agent, "agent", "sensors", "custom") or []:
+                mid = m.get("id")
+                if not mid:
+                    continue
+                kind = m.get("kind", "number")
+                if kind == "timestamp":
+                    desc = SensorEntityDescription(
+                        key=f"custom_{mid}",
+                        name=h.custom_name(m),
+                        device_class=SensorDeviceClass.TIMESTAMP,
+                    )
+                elif kind == "number":
+                    desc = SensorEntityDescription(
+                        key=f"custom_{mid}",
+                        name=h.custom_name(m),
+                        native_unit_of_measurement=m.get("unit") or None,
+                        state_class=SensorStateClass.MEASUREMENT,
+                    )
+                else:
+                    continue
+                if coordinator.is_new("sensor", "agents", rid, desc.key):
+                    entities.append(PulseCustomSensor(coordinator, desc, rid, mid))
 
-    async_add_entities(entities)
+        if entities:
+            async_add_entities(entities)
+
+    async_add_entities([PulseSensor(coordinator, d, None, None) for d in FLEET_SENSORS])
+    _add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new))
 
 
 class PulseSensor(PulseEntity, SensorEntity):
