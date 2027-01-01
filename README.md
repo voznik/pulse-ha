@@ -25,10 +25,17 @@ Per agent (one device each): CPU, Memory, Memory used, Disk, Disk used, Load (1m
 Network in/out, Disk read/write rate, Last boot, Package updates, Health (ok / attention /
 critical / stale / off / unknown), and binary sensor Online.
 
-Per Docker container (device named after its Coolify service label, else container name; linked
-to its agent): binary sensors Running, Update available, OOM killed; sensors CPU, Memory, Health,
+Agent devices are identified by hostname, so a re-enrolled agent keeps its entities. While two agents
+share a hostname they are identified by their Pulse id; restart Home Assistant once that is resolved. Old duplicate agent devices are not removed
+automatically; delete them in the UI.
+
+Per Docker container (device named after its Coolify service label, else container name, prefixed
+with the Coolify resource name when two resources share it; linked to its agent): binary sensors Running, Update available, OOM killed; sensors CPU, Memory, Health,
 Started; disabled by default: Memory used, Network in/out, Disk read/write.
-Containers are discovered at setup; reload the integration to pick up new ones.
+New agents, containers and custom metrics are added on the next poll.
+A container device is removed after its container has been gone for 10 polls while its agent is online.
+A host's only container is not removed automatically, because Pulse then lists no containers for that host.
+The integration's options take comma-separated name patterns (e.g. `tmp-*, *-build`) of containers to leave out.
 
 Fleet device "Pulse": Containers running / unhealthy, Container updates, Active alerts (attributes list level, message, resource), a count sensor
 for each health verdict, and binary sensor Problem (on when an unacknowledged alert is active or

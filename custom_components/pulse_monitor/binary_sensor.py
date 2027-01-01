@@ -12,7 +12,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import helpers as h
@@ -66,33 +66,42 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    data = coordinator.data
-    # Agents first so container via_device targets exist.
-    entities: list[BinarySensorEntity] = [
-        PulseBinarySensor(coordinator, ONLINE, "agents", rid) for rid in data["agents"]
-    ]
-    # ponytail: containers are fixed at setup; new ones need an integration reload.
-    entities += [
-        PulseBinarySensor(coordinator, d, "containers", rid)
-        for rid in data["containers"]
-        for d in (RUNNING, UPDATE_AVAILABLE, OOM_KILLED)
-    ]
-    entities.append(PulseBinarySensor(coordinator, PROBLEM, None, None))
 
-    for rid, agent in data["agents"].items():
-        for m in h.get(agent, "agent", "sensors", "custom") or []:
-            mid = m.get("id")
-            if not mid:
-                continue
-            kind = m.get("kind")
-            if kind == "boolean":
+    @callback
+    def _add_new() -> None:
+        data = coordinator.data
+        # Agents first so container via_device targets exist.
+        entities: list[BinarySensorEntity] = [
+            PulseBinarySensor(coordinator, d, kind, rid)
+            for kind, descriptions in (
+                ("agents", (ONLINE,)),
+                ("containers", (RUNNING, UPDATE_AVAILABLE, OOM_KILLED)),
+            )
+            for rid in data[kind]
+            for d in descriptions
+            if coordinator.is_new("binary_sensor", kind, rid, d.key)
+        ]
+
+        for rid, agent in data["agents"].items():
+            for m in h.get(agent, "agent", "sensors", "custom") or []:
+                mid = m.get("id")
+                if not mid or m.get("kind") != "boolean":
+                    continue
                 desc = BinarySensorEntityDescription(
                     key=f"custom_{mid}",
                     name=h.custom_name(m),
                 )
-                entities.append(PulseCustomBinarySensor(coordinator, desc, rid, mid))
+                if coordinator.is_new("binary_sensor", "agents", rid, desc.key):
+                    entities.append(
+                        PulseCustomBinarySensor(coordinator, desc, rid, mid)
+                    )
 
-    async_add_entities(entities)
+        if entities:
+            async_add_entities(entities)
+
+    async_add_entities([PulseBinarySensor(coordinator, PROBLEM, None, None)])
+    _add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new))
 
 
 class PulseBinarySensor(PulseEntity, BinarySensorEntity):

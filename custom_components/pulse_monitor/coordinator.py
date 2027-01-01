@@ -12,8 +12,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PulseClient, PulseError
-from .const import DOMAIN, SCAN_INTERVAL_SECONDS
-from .helpers import container_key
+from .const import CONF_EXCLUDE, DOMAIN, SCAN_INTERVAL_SECONDS
+from .helpers import agents_by_key, containers_by_key, exclude_containers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +34,17 @@ class PulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECONDS),
         )
         self.client = client
+        # (platform, kind, key, description key) of the entities already created.
+        self.added: set[tuple[str, str, str, str]] = set()
+
+    def is_new(self, *ident: str) -> bool:
+        new = ident not in self.added
+        self.added.add(ident)
+        return new
+
+    def forget(self, key: str) -> None:
+        """Let an agent or container whose device was removed be added again."""
+        self.added = {a for a in self.added if a[2] != key}
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -45,9 +56,14 @@ class PulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         except PulseError as err:
             raise UpdateFailed(str(err)) from err
+        shown = exclude_containers(
+            containers, self.config_entry.options.get(CONF_EXCLUDE, "")
+        )
         return {
             "summary": summary,
-            "agents": {r["id"]: r for r in agents},
-            "containers": {container_key(r): r for r in containers},
+            "agents": agents_by_key(agents),
+            "containers": containers_by_key(shown),
+            # Agents that report any container, excluded ones included.
+            "container_hosts": {r.get("parentId") for r in containers},
             "alerts": alerts,
         }

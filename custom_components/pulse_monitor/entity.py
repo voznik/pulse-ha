@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import PulseCoordinator
-from .helpers import container_image, display_name, get
+from .helpers import agent_key, container_image, display_name, get
 
 
 class PulseEntity(CoordinatorEntity[PulseCoordinator]):
@@ -38,32 +38,33 @@ class PulseEntity(CoordinatorEntity[PulseCoordinator]):
             )
             return
         res = data[kind][rid]
-        info = DeviceInfo(
-            identifiers={(DOMAIN, rid)},
-            name=display_name(res) if kind == "agents" else rid,
-            manufacturer="Pulse",
-        )
+        extra: dict[str, Any] = {}
         if kind == "agents":
-            info["sw_version"] = get(res, "agent", "agentVersion")
+            extra["sw_version"] = get(res, "agent", "agentVersion")
             os_name = " ".join(
                 p for p in (get(res, "agent", "osName"), get(res, "agent", "osVersion")) if p
             )
-            info["model"] = os_name or None
+            extra["model"] = os_name or None
         else:
-            info["model"] = container_image(res) or "Docker container"
-            parent = data["agents"].get(res.get("parentId"))
-            if parent:
+            extra["model"] = container_image(res) or "Docker container"
+            parent_key = agent_key(data["agents"], res.get("parentId"))
+            if parent_key:
                 # via_device_id needs a registry id; ensure the parent exists first.
-                info["via_device_id"] = (
+                extra["via_device_id"] = (
                     dr.async_get(coordinator.hass)
                     .async_get_or_create(
                         config_entry_id=entry_id,
-                        identifiers={(DOMAIN, res["parentId"])},
-                        name=display_name(parent),
+                        identifiers={(DOMAIN, parent_key)},
+                        name=display_name(data["agents"][parent_key]),
                     )
                     .id
                 )
-        self._attr_device_info = info
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, rid)},
+            name=display_name(res) if kind == "agents" else rid,
+            manufacturer="Pulse",
+            **extra,
+        )
 
     @property
     def source(self) -> Any:

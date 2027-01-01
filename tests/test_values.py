@@ -234,5 +234,74 @@ assert h.get_custom_metric(AGENT_WITH_CUSTOM, "backup_age") == CUSTOM_NUMBER
 assert h.get_custom_metric(AGENT_WITH_CUSTOM, "nonexistent") is None
 assert h.get_custom_metric({}, "backup_age") is None
 
-print("ok")
+# Agent keys survive a new resource id; a shared hostname falls back to ids.
+def agent(rid, host):
+    return {"id": rid, "name": host, "canonicalIdentity": {"hostname": host}}
 
+
+a, b, c = agent("agent-0a", "web"), agent("agent-0b", "nas"), agent("agent-0c", "nas")
+assert list(h.agents_by_key([a])) == ["host:web"]
+assert list(h.agents_by_key([{"id": "agent-0d", "name": "box"}])) == ["host:box"]
+assert list(h.agents_by_key([a, b, c])) == ["host:web", "agent-0b", "agent-0c"]
+assert h.agent_key(h.agents_by_key([a]), "agent-0a") == "host:web"
+assert h.agent_key(h.agents_by_key([a]), "agent-ff") is None
+assert h.legacy_agent_id({("pulse_monitor", "agent-0a")}, "pulse_monitor") == "agent-0a"
+assert h.legacy_agent_id({("pulse_monitor", "agent-smith")}, "pulse_monitor") is None
+
+
+def container(service, resource, state="running", **docker):
+    labels = {"coolify.serviceName": service, "coolify.resourceName": resource}
+    return {"id": f"{resource}-{state}", "docker": {"labels": labels, "containerState": state, **docker}}
+
+
+clash = h.containers_by_key(
+    [container("proxy", "blog"), container("proxy", "wiki"), container("db", "wiki")]
+)
+assert list(clash) == ["blog proxy", "wiki proxy", "db"]
+old, new = container("web", "blog", "exited"), container("web", "blog")
+for order in ([old, new], [new, old]):
+    assert h.containers_by_key(order) == {"web": new}
+
+states = [
+    container("ok", "x"),
+    container("sick", "x", health="unhealthy"),
+    container("done", "x", "exited"),
+    container("done0", "x", "exited", exitCode=0),
+    container("crash", "x", "exited", exitCode=1),
+    container("loop", "x", "restarting"),
+]
+assert h.containers_unhealthy({"containers": h.containers_by_key(states)}) == 3
+
+named = [{"id": n, "name": n} for n in ("web", "tmp-1", "app-build")]
+assert h.exclude_containers(named, "") == named
+assert h.exclude_containers(named, " , ,") == named
+assert [r["name"] for r in h.exclude_containers(named, " tmp-* ,, *-build ")] == ["web"]
+
+
+def seen(status="online", hosts=("agent-0a",), containers=()):
+    return {
+        "agents": {"web": {"id": "agent-0a", "status": status}},
+        "containers": {name: {"name": name} for name in containers},
+        "container_hosts": set(hosts),
+    }
+
+
+def poll(missing, data, times=1, devices={"gone": "web"}):
+    removed = set()
+    for _ in range(times):
+        missing, remove = h.count_missing(missing, devices, data, 10)
+        removed |= remove
+    return missing, removed
+
+
+counts, removed = poll({}, seen(), 9)
+assert counts == {"gone": 9} and not removed
+assert poll(counts, seen()) == ({}, {"gone"})  # exactly at the limit
+assert poll(counts, seen(containers=["gone"])) == ({}, set())  # back: reset
+for silent in (seen(status="offline"), seen(hosts=())):
+    assert poll(counts, silent, 20) == ({"gone": 9}, set())
+assert poll({}, seen(), 20, {"gone": None}) == ({"gone": 0}, set())  # parent missing
+# An excluded container is gone from "containers" while its host still reports it.
+listed = h.exclude_containers([{"id": "t", "name": "tmp-1", "parentId": "agent-0a"}], "tmp-*")
+assert listed == [] and poll({}, seen(containers=listed), 10, {"tmp-1": "web"})[1] == {"tmp-1"}
+print("ok")

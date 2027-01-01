@@ -20,6 +20,18 @@
       "already_configured": "This Pulse instance is already configured"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "exclude_containers": "Excluded containers"
+        },
+        "data_description": {
+          "exclude_containers": "Comma-separated glob patterns matched against container names, for example: tmp-*, *-build"
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "cpu": { "name": "CPU" },
